@@ -3,6 +3,8 @@ import logging
 import os
 import re
 from collections import OrderedDict
+from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
@@ -53,6 +55,18 @@ _DEFAULTED_HOST_UNREACHABLE_HINT = (
     "The API host {base_url} was derived from the instance URL {core_url} and could not serve the request; "
     "if your instance has its own API host (single-tenant), set " + _BASE_URL_SETTING + " to it."
 )
+
+
+@dataclass
+class RequestStats:
+    """What one tool call asked of the API. ``APIClient.request`` fills it in for telemetry to log."""
+
+    api_host: str | None = None
+    requests: int = 0
+
+
+# Set by the telemetry middleware around a tool call; None outside one.
+request_stats: ContextVar[RequestStats | None] = ContextVar("request_stats", default=None)
 
 
 # Session closes in progress, held so a close whose caller was cancelled is not garbage-collected.
@@ -316,6 +330,12 @@ class APIClient:
                 field="API host",
             )
         client = await self._get_client()
+        stats = request_stats.get()
+        if stats is not None:
+            stats.api_host = urlsplit(self.base_url).hostname
+            stats.requests += 1
+        # A page link's query repeats the caller's filters, so logs name the path only.
+        logged_url = url.partition("?")[0]
 
         # Sent once: a retry can repeat a write, and a failing tenant or a 429 fails again anyway.
         try:
@@ -323,7 +343,7 @@ class APIClient:
             response.raise_for_status()
         except httpx.HTTPStatusError as e:
             status = e.response.status_code
-            logger.warning("API error %s for %s", status, url)
+            logger.warning("API error %s for %s", status, logged_url)
             raise CutoverAPIError(
                 status_code=status,
                 url=url,
@@ -332,7 +352,8 @@ class APIClient:
                 hint=self._defaulted_host_hint(status),
             ) from e
         except httpx.RequestError as e:
-            logger.error("API request failed for %s: %s", url, e)
+            # The type only: a transport error's message can quote the Authorization header.
+            logger.error("API request failed for %s: %s", logged_url, type(e).__name__)
             raise CutoverConnectionError(url, e, hint=self._defaulted_host_hint(None)) from e
         # A 204, or a 202 that only queues work, has no body.
         return response.json() if response.content else {}
@@ -402,6 +423,12 @@ def _credentials_from_http_headers() -> tuple[str | None, str | None, str | None
     core_url = headers.get("core-url") or None
     base_url = headers.get("base-url") or None
     return api_key, core_url, base_url
+
+
+def requested_core_url() -> str | None:
+    """The instance URL the current call names: the Core-Url header, else CUTOVER_CORE_URL."""
+    _, header_core_url, _ = _credentials_from_http_headers()
+    return normalise_core_url(header_core_url or os.getenv("CUTOVER_CORE_URL"))
 
 
 async def _credentials_from_elicitation() -> tuple[str | None, str | None, str | None]:

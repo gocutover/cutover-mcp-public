@@ -1140,6 +1140,34 @@ async def test_over_http_an_untrusted_core_url_without_a_base_url_is_refused_and
 
 
 @pytest.mark.asyncio
+async def test_log_lines_leave_out_a_page_links_query(caplog):
+    client = APIClient("https://api.example.com", "token")
+
+    with respx.mock(base_url="https://api.example.com") as mock:
+        mock.get("/core/users").mock(return_value=httpx.Response(404))
+        with caplog.at_level(logging.WARNING, logger="cutover_mcp.clients.api"), pytest.raises(CutoverAPIError):
+            await client.request("GET", "https://api.example.com/core/users?query=QUERY-SECRET&page=2")
+
+    assert "API error 404 for https://api.example.com/core/users" in caplog.text
+    assert "QUERY-SECRET" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_transport_failures_are_logged_by_type_not_message(caplog):
+    client = APIClient("https://api.example.com", "token")
+    # What h11 raises for a token holding a newline: the message quotes the Authorization header.
+    error = httpx.LocalProtocolError("Illegal header value b'Bearer TOKEN-SECRET\\nx'")
+
+    with respx.mock(base_url="https://api.example.com") as mock:
+        mock.get("/core/users").mock(side_effect=error)
+        with caplog.at_level(logging.WARNING, logger="cutover_mcp.clients.api"), pytest.raises(CutoverConnectionError):
+            await client.request("GET", "core/users")
+
+    assert "TOKEN-SECRET" not in caplog.text
+    assert "API request failed for https://api.example.com/core/users: LocalProtocolError" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_a_request_while_a_dropped_client_is_closing_gets_a_fresh_transport(monkeypatch):
     """A tool that keeps its client across a polling sleep can be dropped from the pool while
     idle; its next request must not use the transport that is still closing."""

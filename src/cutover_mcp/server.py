@@ -5,6 +5,8 @@ import sys
 
 from dotenv import load_dotenv
 
+from cutover_mcp import telemetry
+
 # Import the central mcp object from our new app.py file
 from cutover_mcp.app import mcp
 from cutover_mcp.security import host_policy
@@ -44,6 +46,7 @@ def main() -> None:
     if transport == "stdio":
         mcp.run()
     else:
+        telemetry.configure_json_logging()
         trusted = host_policy.trusted_api_hosts()
         logger.info("Trusted API hosts: %s", ", ".join(sorted(".".join(p.labels) for p in trusted)))
         mcp.run(
@@ -52,6 +55,9 @@ def main() -> None:
             stateless_http=transport != "sse",
             host=os.getenv("MCP_HOST", "0.0.0.0"),
             port=int(os.getenv("MCP_PORT", "8000")),
+            # Keep stderr to JSON lines: no startup banner, no uvicorn handlers of its own.
+            show_banner=False,
+            uvicorn_config={"log_config": None},
         )
 
 

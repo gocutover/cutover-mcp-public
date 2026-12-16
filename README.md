@@ -761,6 +761,7 @@ The MCP server adds no security model of its own — it authenticates to the Cut
 - `resources/` - Resource definitions (MCP endpoints)
 - `tools/` - Tool logic
 - `server.py` - FastMCP server entrypoint (`main()` is the `cutover-mcp` console script)
+- `telemetry.py` - The `TOOL_CALL` log line and JSON logging over HTTP
 - `server.json` - The server's [MCP Registry](https://registry.modelcontextprotocol.io) entry
 - `tests/` - Tests
 

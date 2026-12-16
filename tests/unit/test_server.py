@@ -34,7 +34,7 @@ async def _send(method: str, body: dict | None = None) -> httpx.Response:
 
 def _run_kwargs(monkeypatch, transport: str) -> dict:
     monkeypatch.setenv("MCP_TRANSPORT", transport)
-    with patch.object(server.mcp, "run") as run:
+    with patch.object(server.mcp, "run") as run, patch.object(server.telemetry, "configure_json_logging"):
         server.main()
     return run.call_args.kwargs
 
@@ -48,9 +48,21 @@ def test_sse_keeps_sessions_because_it_cannot_run_stateless(monkeypatch):
 
 
 def test_stdio_takes_no_http_options():
-    with patch.object(server.mcp, "run") as run:
+    with patch.object(server.mcp, "run") as run, patch.object(server.telemetry, "configure_json_logging") as configure:
         server.main()
     run.assert_called_once_with()
+    configure.assert_not_called()
+
+
+def test_http_logs_json_lines_only(monkeypatch):
+    monkeypatch.setenv("MCP_TRANSPORT", "streamable-http")
+    with patch.object(server.mcp, "run") as run, patch.object(server.telemetry, "configure_json_logging") as configure:
+        server.main()
+
+    configure.assert_called_once_with()
+    # Otherwise the banner and uvicorn's own handlers write plain text between the JSON lines.
+    assert run.call_args.kwargs["show_banner"] is False
+    assert run.call_args.kwargs["uvicorn_config"] == {"log_config": None}
 
 
 @pytest.mark.asyncio

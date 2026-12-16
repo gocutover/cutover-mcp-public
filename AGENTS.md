@@ -33,7 +33,8 @@ Over HTTP (`MCP_TRANSPORT` other than `stdio`, or any call made while serving an
 
 - Every request goes through `APIClient.request`. It pins the host to the client's API host and re-checks it against the `TRUSTED_API_HOSTS` allowlist in `src/cutover_mcp/security/host_policy.py`; a request sent any other way skips both. The default allowlist is production only (`api.cutover.net,api.*.cutover.com`), and a failed call is not retried.
 - `/mcp` requires an `Authorization: Bearer` header (`src/cutover_mcp/security/bearer.py`, 401 otherwise). The token comes only from that header: no `CUTOVER_API_TOKEN` fallback and no elicitation.
-- Never log the token, request headers or response bodies.
+- Never log the token, request headers, query strings, request or response bodies, or an exception's message (it can quote any of them).
+- Each tool call logs one `TOOL_CALL` line (`src/cutover_mcp/telemetry.py`), and `server.py` formats every record as a JSON line. Any log call can add top-level JSON keys with `extra={"fields": {...}}`.
 - The server is stateless (`stateless_http` in `server.py`): no session survives a request, so `ctx.get_state`/`set_state`, `ctx.elicit` and other server-to-client requests cannot be relied on.
 - Tests run as stdio unless they set `MCP_TRANSPORT` (`tests/conftest.py`).
 
@@ -72,6 +73,7 @@ uv run pytest
 - `src/cutover_mcp/resources/` — Resource definitions (MCP endpoints)
 - `src/cutover_mcp/tools/` — Tool logic
 - `src/cutover_mcp/server.py` — FastMCP server entrypoint
+- `src/cutover_mcp/telemetry.py` — `TOOL_CALL` log line and JSON logging over HTTP
 - `server.json` — MCP Registry entry (`io.github.gocutover/cutover-mcp`); `.github/workflows/publish.yml` stamps the release version in and publishes it after the PyPI upload
 - `tests/` — Tests
 
