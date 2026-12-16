@@ -1,7 +1,7 @@
 from typing import Any
 
 from cutover_mcp.app import mcp
-from cutover_mcp.clients.api import client_mgr
+from cutover_mcp.clients.api import api_path, client_mgr
 from cutover_mcp.tools.annotations import READ_ONLY
 
 
@@ -19,7 +19,7 @@ async def get_runbook_teams(
     teams: list[dict[str, Any]] = []
 
     # Build initial path
-    path: str | None = f"core/runbooks/{runbook_id}/runbook_teams"
+    path: str | None = api_path("core/runbooks/{}/runbook_teams", runbook_id)
 
     # Handle pagination - fetch all pages
     while path:

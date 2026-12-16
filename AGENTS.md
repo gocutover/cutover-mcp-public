@@ -31,7 +31,7 @@ Three variables, all read from `.env` at runtime (see `src/cutover_mcp/clients/a
 
 Over HTTP (`MCP_TRANSPORT` other than `stdio`, or any call made while serving an HTTP request) there are rules that new code must keep:
 
-- Every request goes through `APIClient.request`. It pins the host to the client's API host and re-checks it against the `TRUSTED_API_HOSTS` allowlist in `src/cutover_mcp/security/host_policy.py`; a request sent any other way skips both.
+- Every request goes through `APIClient.request`. It pins the host to the client's API host and re-checks it against the `TRUSTED_API_HOSTS` allowlist in `src/cutover_mcp/security/host_policy.py`; a request sent any other way skips both. The default allowlist is production only (`api.cutover.net,api.*.cutover.com`), and a failed call is not retried.
 - `/mcp` requires an `Authorization: Bearer` header (`src/cutover_mcp/security/bearer.py`, 401 otherwise). The token comes only from that header: no `CUTOVER_API_TOKEN` fallback and no elicitation.
 - Never log the token, request headers or response bodies.
 - The server is stateless (`stateless_http` in `server.py`): no session survives a request, so `ctx.get_state`/`set_state`, `ctx.elicit` and other server-to-client requests cannot be relied on.
@@ -79,4 +79,5 @@ uv run pytest
 
 - Formatting/linting via `ruff` (see `pyproject.toml`); a pre-commit config (`.pre-commit-config.yaml`) enforces this.
 - If a change adds, removes, renames, or changes the parameters/behavior of a `@mcp.tool()` in `src/cutover_mcp/tools/`, update the **Capabilities** section in both `README.md` and `README-PUBLIC.md` in the same PR — the group table, the tool's own `<details>` entry, and the tool/group counts in the section's opening sentence. Keep the two files in sync with each other (see [Project Structure](README.md#project-structure) for how they relate).
+- Build every API path that contains an ID with `api_path("core/runbooks/{}/tasks/{}", runbook_id, task_id)` from `src/cutover_mcp/clients/api.py`, never an f-string, `+`, `%` or `.format()`: it rejects an ID that is not letters, digits, `-` or `_`, so an argument cannot name another path. `tests/unit/tools/test_id_validation.py` fails on a `core/` path built any of those ways.
 - Every `@mcp.tool()` passes `annotations=` from `src/cutover_mcp/tools/annotations.py`: `READ_ONLY` for a tool that only reads, otherwise `writes(destructive=..., idempotent=...)`. `destructive=True` only when the change cannot be undone (deleting, archiving, replacing a data source's file or records, moving a runbook or task to another state); creating and updating are not destructive. Pass `open_world=True` if the tool reaches beyond the Cutover instance: it runs integrations, sends communications or fetches a URL. `tests/unit/test_tool_annotations.py` fails on a tool without annotations. List the tool in the **Tool annotations** table of both READMEs and update its counts.

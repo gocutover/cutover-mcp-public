@@ -62,6 +62,8 @@ Every tool declares the MCP tool annotations `readOnlyHint`, `destructiveHint`, 
 
 ### Tools
 
+An ID that forms part of the API path (e.g. `runbook_id` in `get_runbook_by_id`, `task_id` in `start_task`) may only contain letters, digits, `-` and `_`, up to 128 characters; any other value is rejected before the API is called. An ID sent as a filter or in the request body (e.g. `workspace_id` in `list_runbooks`) is not checked here: it reaches the API as a value and cannot change the path.
+
 #### Runbooks
 
 <details>

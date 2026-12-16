@@ -1,7 +1,7 @@
 from typing import Any
 
 from cutover_mcp.app import mcp
-from cutover_mcp.clients.api import client_mgr
+from cutover_mcp.clients.api import api_path, client_mgr
 from cutover_mcp.tools.annotations import READ_ONLY
 
 
@@ -28,7 +28,7 @@ async def get_user(
     :return: User details with id, email, and full_name.
     """
     client = await client_mgr.get_client()
-    response = await client.request("GET", f"core/users/{user_id}")
+    response = await client.request("GET", api_path("core/users/{}", user_id))
     return _parse_user(response.get("data", {}))
 
 

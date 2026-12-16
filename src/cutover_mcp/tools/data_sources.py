@@ -5,7 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from cutover_mcp.app import mcp
-from cutover_mcp.clients.api import CutoverAPIError, client_mgr
+from cutover_mcp.clients.api import CutoverAPIError, CutoverConnectionError, api_path, client_mgr
 from cutover_mcp.tools.annotations import READ_ONLY, writes
 
 PersistMode = Literal["query_cache", "persist_all"]
@@ -61,7 +61,7 @@ def _build_data_source(item: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _fetch_data_source(client: Any, data_source_id: int) -> dict[str, Any]:
-    response = await client.request("GET", f"core/data_sources/{data_source_id}")
+    response = await client.request("GET", api_path("core/data_sources/{}", data_source_id))
     return _build_data_source(response.get("data", {}))
 
 
@@ -199,7 +199,7 @@ async def update_data_source(
 
     client = await client_mgr.get_client()
     payload = {"data": {"type": "data_source", "id": str(data_source_id), "attributes": attributes}}
-    response = await client.request("PATCH", f"core/data_sources/{data_source_id}", json_data=payload)
+    response = await client.request("PATCH", api_path("core/data_sources/{}", data_source_id), json_data=payload)
     return _build_data_source(response.get("data", {}))
 
 
@@ -213,7 +213,7 @@ async def archive_data_source(data_source_id: int) -> dict[str, Any]:
     :return: {"id": data_source_id, "archived": True} on success.
     """
     client = await client_mgr.get_client()
-    await client.request("PATCH", f"core/data_sources/{data_source_id}/archive")
+    await client.request("PATCH", api_path("core/data_sources/{}/archive", data_source_id))
     return {"id": data_source_id, "archived": True}
 
 
@@ -276,7 +276,7 @@ async def manage_data_source(
         raise ValueError(f"wait_seconds must be between 0 and {MAX_SYNC_WAIT_SECONDS}.")
 
     client = await client_mgr.get_client()
-    path = f"core/data_sources/{data_source_id}"
+    path = api_path("core/data_sources/{}", data_source_id)
 
     if action == "test":
         response = await client.request("GET", f"{path}/test", params={"query": query})
@@ -313,12 +313,22 @@ async def manage_data_source(
             already_running or current["last_sync_started_at"] != before["last_sync_started_at"]
         )
 
-    current = await _fetch_data_source(client, data_source_id)
-    while not finished(current) and _now() < deadline:
+    # The import is running by now, so a poll that fails for a moment is skipped, not raised.
+    current, done = before, False
+    while True:
+        try:
+            current = await _fetch_data_source(client, data_source_id)
+            done = finished(current)
+        except CutoverConnectionError:
+            pass
+        except CutoverAPIError as error:
+            if error.status_code < 500 and error.status_code != 429:
+                raise
+        if done or _now() >= deadline:
+            break
         await asyncio.sleep(min(SYNC_POLL_SECONDS, deadline - _now()))
-        current = await _fetch_data_source(client, data_source_id)
 
-    return _sync_result(current, finished(current), already_running, wait_seconds)
+    return _sync_result(current, done, already_running, wait_seconds)
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -339,7 +349,7 @@ async def list_data_source_values(custom_field_id: str, page: int = 1) -> dict[s
 
     client = await client_mgr.get_client()
     response = await client.request(
-        "GET", f"core/custom_fields/{custom_field_id}/data_source_values", params={"page[number]": page}
+        "GET", api_path("core/custom_fields/{}/data_source_values", custom_field_id), params={"page[number]": page}
     )
     page_meta = response.get("meta", {}).get("page", {})
     return {
@@ -394,7 +404,7 @@ async def get_data_source_upload_url(file_name: str, data_source_id: int | None 
     current_url = None
     if data_source_id is not None:
         params["data_source_id"] = data_source_id
-        current = await client.request("GET", f"core/data_sources/{data_source_id}")
+        current = await client.request("GET", api_path("core/data_sources/{}", data_source_id))
         current_url = current.get("data", {}).get("attributes", {}).get("url")
 
     response = await client.request("GET", "core/data_sources/upload_url", params=params)

@@ -3,7 +3,7 @@ import re
 from typing import Any
 
 from cutover_mcp.app import mcp
-from cutover_mcp.clients.api import client_mgr
+from cutover_mcp.clients.api import api_path, client_mgr
 from cutover_mcp.tools.annotations import READ_ONLY
 
 # Core masks the values of settings declared ``sensitive: true`` before they leave the API. Custom
@@ -76,7 +76,7 @@ async def get_integration_task_type_details(integration_action_id: str) -> dict[
     :return: A dictionary summarising the integration action's configuration.
     """
     client = await client_mgr.get_client()
-    response = await client.request("GET", f"core/integration_actions/{integration_action_id}")
+    response = await client.request("GET", api_path("core/integration_actions/{}", integration_action_id))
     item = response.get("data") or {}
     attributes = item.get("attributes") or {}
     definition = (item.get("meta") or {}).get("definition") or {}

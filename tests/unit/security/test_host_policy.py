@@ -23,13 +23,22 @@ DEFAULT = parse_trusted_api_hosts(DEFAULT_TRUSTED_API_HOSTS)
         "https://API.CUTOVER.NET",
         "https://api.cutover.net:443",
         "https://api.acme.cutover.com",
-        "https://api.dev.cutover.cloud",
-        "https://api.staging.cutover.cloud",
-        "https://api.preview.cutover.dev",
     ],
 )
-def test_default_list_trusts_prod_environment_and_preview_api_hosts(url):
+def test_default_list_trusts_production_api_hosts(url):
     assert check_api_url(url, DEFAULT, field="Base-Url") == url
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["https://api.dev.cutover.cloud", "https://api.staging.cutover.cloud", "https://api.preview.cutover.dev"],
+)
+def test_non_production_api_hosts_need_a_configured_list(url):
+    with pytest.raises(UntrustedHostError):
+        check_api_url(url, DEFAULT, field="Base-Url")
+
+    wider = parse_trusted_api_hosts(f"{DEFAULT_TRUSTED_API_HOSTS},api.*.cutover.cloud,api.*.cutover.dev")
+    assert check_api_url(url, wider, field="Base-Url") == url
 
 
 @pytest.mark.parametrize(

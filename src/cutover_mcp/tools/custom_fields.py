@@ -3,7 +3,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from cutover_mcp.app import mcp
-from cutover_mcp.clients.api import client_mgr
+from cutover_mcp.clients.api import api_path, client_mgr
 from cutover_mcp.tools.annotations import READ_ONLY, writes
 
 # apply_to slugs grouped by resource type; used for client-side scope filtering.
@@ -165,7 +165,7 @@ async def get_custom_field(
     """
     client = await client_mgr.get_client()
 
-    response = await client.request("GET", f"core/custom_fields/{custom_field_id}")
+    response = await client.request("GET", api_path("core/custom_fields/{}", custom_field_id))
     return _build_field_detail(response.get("data", {}))
 
 
@@ -214,7 +214,7 @@ async def _read_back(client: Any, written: dict[str, Any]) -> dict[str, Any]:
     The two responses each leave out a relationship: POST/PATCH omit custom_field_group and GET
     omits workspace. The GET is the stored state; the workspace comes from the write response.
     """
-    response = await client.request("GET", f"core/custom_fields/{written.get('id')}")
+    response = await client.request("GET", api_path("core/custom_fields/{}", written.get("id")))
     field = _build_field_detail(response.get("data", {}))
     if field["workspace_id"] is None:
         field["workspace_id"] = _build_field_detail(written)["workspace_id"]
@@ -477,7 +477,7 @@ async def update_custom_field(
         raise ValueError("Pass at least one field to update.")
 
     client = await client_mgr.get_client()
-    current_response = await client.request("GET", f"core/custom_fields/{custom_field_id}")
+    current_response = await client.request("GET", api_path("core/custom_fields/{}", custom_field_id))
     current = _build_field_detail(current_response.get("data", {}))
 
     if add_field_options and current["field_type"] not in OPTION_FIELD_TYPES:
@@ -517,7 +517,7 @@ async def update_custom_field(
     if relationships:
         payload["data"]["relationships"] = relationships
 
-    response = await client.request("PATCH", f"core/custom_fields/{custom_field_id}", json_data=payload)
+    response = await client.request("PATCH", api_path("core/custom_fields/{}", custom_field_id), json_data=payload)
     return await _read_back(client, response.get("data", {}))
 
 
@@ -531,7 +531,7 @@ async def archive_custom_field(custom_field_id: str) -> dict[str, Any]:
     :return: {"id": custom_field_id, "archived": True} on success.
     """
     client = await client_mgr.get_client()
-    await client.request("PATCH", f"core/custom_fields/{custom_field_id}/archive")
+    await client.request("PATCH", api_path("core/custom_fields/{}/archive", custom_field_id))
     return {"id": custom_field_id, "archived": True}
 
 
@@ -591,7 +591,9 @@ async def update_custom_field_group(custom_field_group_id: str, name: str) -> di
     """
     client = await client_mgr.get_client()
     payload = {"data": {"type": "custom_field_group", "id": custom_field_group_id, "attributes": {"name": name}}}
-    response = await client.request("PATCH", f"core/custom_field_groups/{custom_field_group_id}", json_data=payload)
+    response = await client.request(
+        "PATCH", api_path("core/custom_field_groups/{}", custom_field_group_id), json_data=payload
+    )
     return _build_group(response.get("data", {}))
 
 
@@ -604,5 +606,5 @@ async def archive_custom_field_group(custom_field_group_id: str) -> dict[str, An
     :return: {"id": custom_field_group_id, "archived": True} on success.
     """
     client = await client_mgr.get_client()
-    await client.request("PATCH", f"core/custom_field_groups/{custom_field_group_id}/archive")
+    await client.request("PATCH", api_path("core/custom_field_groups/{}/archive", custom_field_group_id))
     return {"id": custom_field_group_id, "archived": True}

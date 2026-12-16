@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, call, patch
 import pytest
 from pydantic import ValidationError
 
-from cutover_mcp.clients.api import CutoverAPIError
+from cutover_mcp.clients.api import CutoverAPIError, CutoverConnectionError
 from cutover_mcp.tools import data_sources
 
 
@@ -408,6 +408,55 @@ async def test_sync_joins_an_import_already_in_progress_when_the_api_answers_409
     assert result["finished"] is True
     assert result["already_running"] is True
     assert result["last_sync_status"] == "succeeded"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    [
+        CutoverAPIError(503, "core/data_sources/12", ["Service Unavailable"]),
+        CutoverAPIError(429, "core/data_sources/12", ["Too Many Requests"]),
+        CutoverConnectionError("core/data_sources/12", TimeoutError("timed out")),
+    ],
+)
+async def test_sync_keeps_polling_after_a_transient_failure(mock_client_manager, fake_clock, failure):
+    mock_client_manager.request.side_effect = [
+        _sync_state("succeeded", "2026-11-17T05:00:00Z"),
+        {},
+        _sync_state("running", "2026-11-18T15:00:00Z"),
+        failure,
+        _sync_state("succeeded", "2026-11-18T15:00:00Z"),
+    ]
+
+    result = await data_sources.manage_data_source(12, "sync")
+
+    assert result["finished"] is True
+    assert result["last_sync_status"] == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_sync_reports_unfinished_when_every_poll_fails(mock_client_manager, fake_clock):
+    mock_client_manager.request.side_effect = [_sync_state("succeeded", "2026-11-17T05:00:00Z"), {}] + [
+        CutoverAPIError(503, "core/data_sources/12", ["Service Unavailable"])
+    ] * 3
+
+    result = await data_sources.manage_data_source(12, "sync", wait_seconds=10)
+
+    assert result["finished"] is False
+    assert result["last_sync_status"] == "succeeded"
+    assert result["message"].startswith("The import had not finished after 10 seconds.")
+
+
+@pytest.mark.asyncio
+async def test_sync_raises_a_poll_error_that_is_not_transient(mock_client_manager, fake_clock):
+    mock_client_manager.request.side_effect = [
+        _sync_state(None),
+        {},
+        CutoverAPIError(403, "core/data_sources/12", ["Forbidden"]),
+    ]
+
+    with pytest.raises(CutoverAPIError):
+        await data_sources.manage_data_source(12, "sync")
 
 
 @pytest.mark.asyncio

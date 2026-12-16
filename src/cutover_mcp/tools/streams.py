@@ -1,7 +1,7 @@
 from typing import Any
 
 from cutover_mcp.app import mcp
-from cutover_mcp.clients.api import client_mgr
+from cutover_mcp.clients.api import api_path, client_mgr
 from cutover_mcp.models import StreamListResponse, StreamResponse, inject_return_schema
 from cutover_mcp.tools.annotations import READ_ONLY, writes
 
@@ -24,7 +24,7 @@ async def list_streams(runbook_id: str, forecast: bool = False) -> StreamListRes
     """
     client = await client_mgr.get_client()
     params = {"forecast": "true"} if forecast else {}
-    response = await client.request("GET", f"core/runbooks/{runbook_id}/streams", params=params)
+    response = await client.request("GET", api_path("core/runbooks/{}/streams", runbook_id), params=params)
     return StreamListResponse(**response)
 
 
@@ -65,7 +65,7 @@ async def create_stream(
     if parent_stream_id is not None:
         payload["data"]["relationships"] = {"parent": {"data": {"id": parent_stream_id, "type": "stream"}}}
 
-    response = await client.request("POST", f"core/runbooks/{runbook_id}/streams", json_data=payload)
+    response = await client.request("POST", api_path("core/runbooks/{}/streams", runbook_id), json_data=payload)
     return StreamResponse(**response)
 
 
@@ -86,7 +86,7 @@ async def get_stream(runbook_id: str, stream_id: str) -> StreamResponse:
 
     """
     client = await client_mgr.get_client()
-    response = await client.request("GET", f"core/runbooks/{runbook_id}/streams/{stream_id}")
+    response = await client.request("GET", api_path("core/runbooks/{}/streams/{}", runbook_id, stream_id))
     return StreamResponse(**response)
 
 
@@ -126,7 +126,9 @@ async def update_stream(
 
     payload = {"data": {"type": "stream", "id": stream_id, "attributes": attributes}}
 
-    response = await client.request("PATCH", f"core/runbooks/{runbook_id}/streams/{stream_id}", json_data=payload)
+    response = await client.request(
+        "PATCH", api_path("core/runbooks/{}/streams/{}", runbook_id, stream_id), json_data=payload
+    )
     return StreamResponse(**response)
 
 
@@ -140,4 +142,4 @@ async def delete_stream(runbook_id: str, stream_id: str) -> dict[str, Any]:
     :return: An empty dictionary on successful deletion.
     """
     client = await client_mgr.get_client()
-    return await client.request("DELETE", f"core/runbooks/{runbook_id}/streams/{stream_id}")
+    return await client.request("DELETE", api_path("core/runbooks/{}/streams/{}", runbook_id, stream_id))

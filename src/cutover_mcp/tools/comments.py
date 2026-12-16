@@ -1,7 +1,7 @@
 from typing import Any
 
 from cutover_mcp.app import mcp
-from cutover_mcp.clients.api import client_mgr
+from cutover_mcp.clients.api import api_path, client_mgr
 from cutover_mcp.models import CommentListResponse, CommentResponse, inject_return_schema
 from cutover_mcp.tools.annotations import READ_ONLY, writes
 
@@ -37,7 +37,7 @@ async def add_comment(
     if task_id is not None:
         payload["data"]["relationships"] = {"task": {"data": {"id": task_id, "type": "task"}}}
 
-    response = await client.request("POST", f"core/runbooks/{runbook_id}/comments", json_data=payload)
+    response = await client.request("POST", api_path("core/runbooks/{}/comments", runbook_id), json_data=payload)
     return CommentResponse(**response)
 
 
@@ -69,7 +69,7 @@ async def get_comments(
     """
     client = await client_mgr.get_client()
 
-    path: str | None = f"core/runbooks/{runbook_id}/comments"
+    path: str | None = api_path("core/runbooks/{}/comments", runbook_id)
     params: dict | None = {"task_id": task_id} if task_id is not None else {}
     all_data: list[dict[str, Any]] = []
     last_response: dict[str, Any] = {}
@@ -86,6 +86,6 @@ async def get_comments(
         **{
             "data": all_data,
             "meta": last_response.get("meta", {"page": {"number": 1, "total": len(all_data)}}),
-            "links": last_response.get("links", {"self": f"core/runbooks/{runbook_id}/comments"}),
+            "links": last_response.get("links", {"self": api_path("core/runbooks/{}/comments", runbook_id)}),
         }
     )

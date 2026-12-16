@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -11,8 +12,10 @@ from cutover_mcp.clients.api import (
     CutoverAPIError,
     CutoverConnectionError,
     CutoverCredentials,
+    InvalidIDError,
     _credentials_from_elicitation,
     _credentials_from_http_headers,
+    api_path,
     default_base_url,
     normalise_core_url,
 )
@@ -123,7 +126,7 @@ async def test_request_returns_an_empty_dict_for_a_response_without_a_body(statu
 
 @pytest.mark.asyncio
 async def test_request_error_includes_json_response_body():
-    """A non-retryable 4xx error should surface the parsed JSON:API error detail."""
+    """A 4xx error should surface the parsed JSON:API error detail."""
     client = APIClient(base_url="https://api.example.com", api_key="token")
 
     with respx.mock(base_url="https://api.example.com") as mock:
@@ -158,15 +161,10 @@ async def test_request_error_falls_back_to_raw_body_when_unparseable():
 
 
 @pytest.mark.asyncio
-async def test_5xx_is_retried_then_raised_as_cutover_api_error(monkeypatch):
-    """5xx errors are retried; once retries are exhausted they are wrapped like any other
-    failure, so the message (all an MCP client sees) can carry the parsed body and hints."""
+async def test_5xx_is_sent_once_and_raised_as_cutover_api_error():
+    """A 5xx is wrapped like any other failure, so the message (all an MCP client sees) can
+    carry the parsed body and hints. It is not retried."""
     client = APIClient(base_url="https://api.example.com", api_key="token")
-
-    async def no_sleep(_delay):
-        return None
-
-    monkeypatch.setattr("cutover_mcp.clients.api.asyncio.sleep", no_sleep)
 
     with respx.mock(base_url="https://api.example.com") as mock:
         route = mock.get("/widgets/1").mock(return_value=httpx.Response(503, json={"error": "service unavailable"}))
@@ -174,22 +172,16 @@ async def test_5xx_is_retried_then_raised_as_cutover_api_error(monkeypatch):
         with pytest.raises(CutoverAPIError) as exc_info:
             await client.request("GET", "widgets/1")
 
-    assert route.call_count == 3
+    assert route.call_count == 1
     assert exc_info.value.status_code == 503
     assert exc_info.value.hint is None
     await client.aclose()
 
 
 @pytest.mark.asyncio
-async def test_retryable_429_eventually_raises_cutover_api_error(monkeypatch):
-    """429 is retried, but once retries are exhausted it's still a 4xx so it's
-    wrapped in CutoverAPIError with the parsed body."""
+async def test_429_is_sent_once_and_raised_as_cutover_api_error():
+    """A 429 is not retried: it is wrapped in CutoverAPIError with the parsed body."""
     client = APIClient(base_url="https://api.example.com", api_key="token")
-
-    async def no_sleep(_delay):
-        return None
-
-    monkeypatch.setattr("cutover_mcp.clients.api.asyncio.sleep", no_sleep)
 
     with respx.mock(base_url="https://api.example.com") as mock:
         route = mock.get("/widgets/1").mock(return_value=httpx.Response(429, json={"errors": ["rate limited"]}))
@@ -197,7 +189,7 @@ async def test_retryable_429_eventually_raises_cutover_api_error(monkeypatch):
         with pytest.raises(CutoverAPIError) as exc_info:
             await client.request("GET", "widgets/1")
 
-    assert route.call_count == 3
+    assert route.call_count == 1
     assert exc_info.value.status_code == 429
     assert exc_info.value.messages == ["rate limited"]
     await client.aclose()
@@ -470,15 +462,10 @@ async def test_403_does_not_mention_the_base_url():
 
 
 @pytest.mark.asyncio
-async def test_5xx_on_a_derived_host_carries_the_hint_in_the_message(monkeypatch):
+async def test_5xx_on_a_derived_host_carries_the_hint_in_the_message():
     client = APIClient(
         "https://api.cutover.net", "token", core_url="https://your-instance.cutover.com", base_url_defaulted=True
     )
-
-    async def no_sleep(_delay):
-        return None
-
-    monkeypatch.setattr("cutover_mcp.clients.api.asyncio.sleep", no_sleep)
 
     with respx.mock(base_url="https://api.cutover.net") as mock:
         mock.get("/widgets/1").mock(return_value=httpx.Response(503, json={"errors": ["Core unavailable"]}))
@@ -494,15 +481,10 @@ async def test_5xx_on_a_derived_host_carries_the_hint_in_the_message(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_connection_failure_on_a_derived_host_carries_the_hint_in_the_message(monkeypatch):
+async def test_connection_failure_on_a_derived_host_carries_the_hint_in_the_message():
     client = APIClient(
         "https://api.cutover.net", "token", core_url="https://your-instance.cutover.com", base_url_defaulted=True
     )
-
-    async def no_sleep(_delay):
-        return None
-
-    monkeypatch.setattr("cutover_mcp.clients.api.asyncio.sleep", no_sleep)
 
     with respx.mock(base_url="https://api.cutover.net") as mock:
         route = mock.get("/widgets/1").mock(side_effect=httpx.ConnectError("connection refused"))
@@ -510,7 +492,7 @@ async def test_connection_failure_on_a_derived_host_carries_the_hint_in_the_mess
         with pytest.raises(CutoverConnectionError) as exc_info:
             await client.request("GET", "widgets/1")
 
-    assert route.call_count == 3
+    assert route.call_count == 1
     text = str(exc_info.value)
     assert text.startswith("Could not reach https://api.cutover.net/widgets/1: connection refused")
     assert "Base-Url header" in text
@@ -518,13 +500,8 @@ async def test_connection_failure_on_a_derived_host_carries_the_hint_in_the_mess
 
 
 @pytest.mark.asyncio
-async def test_connection_failure_without_a_derived_host_has_no_hint(monkeypatch):
+async def test_connection_failure_without_a_derived_host_has_no_hint():
     client = APIClient("https://api.example.com", "token")
-
-    async def no_sleep(_delay):
-        return None
-
-    monkeypatch.setattr("cutover_mcp.clients.api.asyncio.sleep", no_sleep)
 
     with respx.mock(base_url="https://api.example.com") as mock:
         mock.get("/widgets/1").mock(side_effect=httpx.ConnectError("connection refused"))
@@ -588,15 +565,10 @@ _GATEWAY_HTML = (
 
 
 @pytest.mark.asyncio
-async def test_html_gateway_page_collapses_to_a_short_message(monkeypatch):
+async def test_html_gateway_page_collapses_to_a_short_message():
     """A 502/503 from the gateway in front of the API is an HTML page; the error must
     not quote it, for every user, derived host or not."""
     client = APIClient("https://api.example.com", "token")
-
-    async def no_sleep(_delay):
-        return None
-
-    monkeypatch.setattr("cutover_mcp.clients.api.asyncio.sleep", no_sleep)
 
     with respx.mock(base_url="https://api.example.com") as mock:
         mock.get("/widgets/1").mock(
@@ -613,15 +585,10 @@ async def test_html_gateway_page_collapses_to_a_short_message(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_html_gateway_page_on_a_derived_host_keeps_the_hint_readable(monkeypatch):
+async def test_html_gateway_page_on_a_derived_host_keeps_the_hint_readable():
     client = APIClient(
         "https://api.cutover.net", "token", core_url="https://your-instance.cutover.com", base_url_defaulted=True
     )
-
-    async def no_sleep(_delay):
-        return None
-
-    monkeypatch.setattr("cutover_mcp.clients.api.asyncio.sleep", no_sleep)
 
     with respx.mock(base_url="https://api.cutover.net") as mock:
         mock.get("/widgets/1").mock(
@@ -639,16 +606,11 @@ async def test_html_gateway_page_on_a_derived_host_keeps_the_hint_readable(monke
 
 
 @pytest.mark.asyncio
-async def test_500_on_a_derived_host_has_no_hint(monkeypatch):
+async def test_500_on_a_derived_host_has_no_hint():
     """A 500 reached an API and failed inside it; that is not a host problem."""
     client = APIClient(
         "https://api.cutover.net", "token", core_url="https://your-instance.cutover.com", base_url_defaulted=True
     )
-
-    async def no_sleep(_delay):
-        return None
-
-    monkeypatch.setattr("cutover_mcp.clients.api.asyncio.sleep", no_sleep)
 
     with respx.mock(base_url="https://api.cutover.net") as mock:
         mock.get("/widgets/1").mock(return_value=httpx.Response(500, json={"errors": ["boom"]}))
@@ -775,8 +737,16 @@ async def test_over_http_get_client_accepts_a_production_instance(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_over_http_get_client_accepts_a_dev_instance(monkeypatch):
+async def test_over_http_get_client_refuses_a_dev_instance_by_default(monkeypatch):
     _over_http(monkeypatch)
+
+    with _headers(core_url="https://your-instance.dev.cutover.cloud"), pytest.raises(UntrustedHostError):
+        await APIClientManager().get_client()
+
+
+@pytest.mark.asyncio
+async def test_over_http_get_client_accepts_a_dev_instance_when_its_api_host_is_trusted(monkeypatch):
+    _over_http(monkeypatch, trusted="api.cutover.net,api.*.cutover.com,api.*.cutover.cloud")
     mgr = APIClientManager()
 
     with _headers(core_url="https://your-instance.dev.cutover.cloud"):
@@ -820,7 +790,7 @@ async def test_a_page_link_to_another_host_is_requested_from_the_api_host(monkey
 
 
 @pytest.mark.asyncio
-async def test_a_redirect_is_not_followed(monkeypatch):
+async def test_a_redirect_is_not_followed():
     client = APIClient("https://api.cutover.net", "token")
 
     with respx.mock(assert_all_called=False) as mock:
@@ -853,13 +823,8 @@ async def test_over_http_request_refuses_an_untrusted_client_before_sending(monk
 
 
 @pytest.mark.asyncio
-async def test_token_and_response_bodies_are_not_logged(monkeypatch, caplog):
+async def test_token_and_response_bodies_are_not_logged(caplog):
     client = APIClient("https://api.cutover.net", "tok-SECRET-123")
-
-    async def no_sleep(_delay):
-        return None
-
-    monkeypatch.setattr("cutover_mcp.clients.api.asyncio.sleep", no_sleep)
 
     with caplog.at_level(logging.DEBUG), respx.mock(base_url="https://api.cutover.net") as mock:
         mock.get("/a").mock(return_value=httpx.Response(422, text="internal-body-422"))
@@ -983,16 +948,167 @@ async def test_over_http_get_client_still_refuses_a_disguised_instance_url(monke
 
 
 @pytest.mark.asyncio
-async def test_over_http_request_checks_the_host_not_the_path(monkeypatch):
-    monkeypatch.setenv("MCP_TRANSPORT", "streamable-http")
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "core/runbooks/../workspaces",
+        "core/runbooks/..",
+        "core/runbooks/./1",
+        "core/runbooks/%2e%2e/workspaces",
+        "core/runbooks/1%2Ftasks",
+        "core/runbooks/12 34",
+        "core/runbooks/1#x",
+        "core/runbooks/1\\..\\workspaces",
+        "core/runbooks/1/..;/x",
+        "core/runbooks/1;x",
+        "core/runbooks/1:2",
+        "core/runbooks/\uff0e\uff0e/workspaces",
+        "https://api.cutover.net/core/runbooks/../workspaces?page=2",
+        "https://api.cutover.net/core/runbooks/1;x?page=2",
+    ],
+)
+async def test_request_refuses_a_path_that_resolves_elsewhere(endpoint):
+    client = APIClient("https://api.cutover.net", "token")
+
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.route().mock(return_value=httpx.Response(200, json={}))
+
+        with pytest.raises(InvalidIDError):
+            await client.request("GET", endpoint)
+
+    assert not route.called
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_request_accepts_a_query_string_and_a_page_link():
     client = APIClient("https://api.cutover.net", "token")
 
     with respx.mock(base_url="https://api.cutover.net") as mock:
-        route = mock.get(url__regex=r".*/core/runbooks/.*").mock(return_value=httpx.Response(200, json={}))
-        await client.request("GET", "core/runbooks/12 34#é")
+        route = mock.get("/core/runbooks").mock(return_value=httpx.Response(200, json={}))
+        await client.request("GET", "core/runbooks?source_runbook_id=12")
+        await client.request("GET", "https://api.cutover.net/core/runbooks?page%5Bnumber%5D=2")
 
-    assert route.called
+    assert route.call_count == 2
     await client.aclose()
+
+
+@pytest.mark.parametrize(
+    ("template", "ids", "expected"),
+    [
+        ("core/runbooks/{}", ("123",), "core/runbooks/123"),
+        ("core/runbooks/{}/tasks/{}", ("rb_1", "0f8fad5b-d9cb-469f-a165-70867728950e"), None),
+        ("core/data_sources/{}", (42,), "core/data_sources/42"),
+        ("core/runbooks?source_runbook_id={}", ("7",), "core/runbooks?source_runbook_id=7"),
+    ],
+)
+def test_api_path_fills_in_plain_ids(template, ids, expected):
+    assert api_path(template, *ids) == (expected or template.format(*ids))
+
+
+@pytest.mark.parametrize(
+    "bad_id",
+    [
+        "../workspaces",
+        "..",
+        ".",
+        "1/tasks",
+        "1?include=all",
+        "1#x",
+        "%2e%2e%2fworkspaces",
+        "1%2Ftasks",
+        "1%252Ftasks",
+        "1\\tasks",
+        "1&source_runbook_id=2",
+        "1 2",
+        "1\n",
+        "\uff11\uff12",
+        "",
+        "x" * 129,
+        None,
+        True,
+        1.5,
+    ],
+)
+def test_api_path_refuses_an_id_with_path_syntax(bad_id):
+    with pytest.raises(InvalidIDError, match="Invalid ID"):
+        api_path("core/runbooks/{}", bad_id)
+
+
+@pytest.mark.parametrize("bad_id", ["", "x" * 129])
+def test_api_path_error_names_the_length_limit(bad_id):
+    with pytest.raises(InvalidIDError, match="1 to 128"):
+        api_path("core/runbooks/{}", bad_id)
+
+
+def test_api_path_does_not_echo_a_long_id():
+    with pytest.raises(InvalidIDError) as exc_info:
+        api_path("core/runbooks/{}", "/" * 5000)
+
+    assert len(str(exc_info.value)) < 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", [None, "streamable-http"])
+@pytest.mark.parametrize("failure", [httpx.Response(503), httpx.Response(429), httpx.ReadTimeout("slow")])
+async def test_a_failed_write_is_never_sent_twice(monkeypatch, transport, failure):
+    """A timeout or 5xx does not prove the write did not happen, so it is not repeated."""
+    if transport:
+        monkeypatch.setenv("MCP_TRANSPORT", transport)
+    client = APIClient("https://api.cutover.net", "token")
+    mocked = {"side_effect": failure} if isinstance(failure, Exception) else {"return_value": failure}
+
+    with respx.mock(base_url="https://api.cutover.net") as mock:
+        route = mock.post("/core/runbooks").mock(**mocked)
+
+        with pytest.raises((CutoverAPIError, CutoverConnectionError)):
+            await client.request("POST", "core/runbooks", json_data={"data": {}})
+
+    assert route.call_count == 1
+    await client.aclose()
+
+
+async def _pooled_client(mgr, token):
+    with _headers(api_key=token, core_url="https://acme.cutover.com"):
+        return await mgr.get_client()
+
+
+@pytest.mark.asyncio
+async def test_the_pool_drops_and_closes_the_least_recently_used_client(monkeypatch):
+    _over_http(monkeypatch)
+    mgr = APIClientManager(max_clients=2)
+
+    first = await _pooled_client(mgr, "token-1")
+    second = await _pooled_client(mgr, "token-2")
+    await first._get_client()
+    assert await _pooled_client(mgr, "token-1") is first  # now the most recently used
+    await _pooled_client(mgr, "token-3")
+
+    assert len(mgr._clients) == 2
+    assert await _pooled_client(mgr, "token-1") is first
+    assert first._client is not None
+    assert await _pooled_client(mgr, "token-2") is not second
+    await mgr.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_client_finishes_its_request_before_closing(monkeypatch):
+    _over_http(monkeypatch)
+    mgr = APIClientManager(max_clients=1)
+    busy = await _pooled_client(mgr, "token-1")
+
+    async def evict_mid_request(request):
+        await _pooled_client(mgr, "token-2")
+        assert busy._client is not None
+        return httpx.Response(200, json={"data": "ok"})
+
+    with respx.mock(base_url="https://api.cutover.net") as mock:
+        mock.get("/core/runbooks/1").mock(side_effect=evict_mid_request)
+        response = await busy.request("GET", "core/runbooks/1")
+
+    assert response == {"data": "ok"}
+    assert busy._client is None
+    await mgr.close_all()
 
 
 @pytest.mark.parametrize(
@@ -1021,3 +1137,84 @@ async def test_over_http_an_untrusted_core_url_without_a_base_url_is_refused_and
         await APIClientManager().get_client()
 
     assert "UNTRUSTED_HOST_REJECTED field=Core-Url" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_request_while_a_dropped_client_is_closing_gets_a_fresh_transport(monkeypatch):
+    """A tool that keeps its client across a polling sleep can be dropped from the pool while
+    idle; its next request must not use the transport that is still closing."""
+    _over_http(monkeypatch)
+    mgr = APIClientManager(max_clients=1)
+    idle = await _pooled_client(mgr, "token-1")
+    closing, release = asyncio.Event(), asyncio.Event()
+
+    class SlowClose(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            raise AssertionError("the closing transport was used")
+
+        async def aclose(self):
+            closing.set()
+            await release.wait()
+
+    idle._client = httpx.AsyncClient(transport=SlowClose())
+    evict = asyncio.create_task(_pooled_client(mgr, "token-2"))
+    await closing.wait()
+
+    try:
+        with respx.mock(base_url="https://api.cutover.net") as mock:
+            mock.get("/core/data_sources/1").mock(return_value=httpx.Response(200, json={"data": "ok"}))
+            response = await idle.request("GET", "core/data_sources/1")
+    finally:
+        release.set()
+        await evict
+
+    assert response == {"data": "ok"}
+    assert idle._client is None
+    await mgr.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_caller_cancelled_while_a_dropped_client_closes_still_closes_its_connections(monkeypatch):
+    """The dropped client has left the pool by then, so nothing else would close what is left."""
+    connections: set[asyncio.StreamWriter] = set()
+    all_connected, all_closed = asyncio.Event(), asyncio.Event()
+
+    async def serve(reader, writer):
+        connections.add(writer)
+        if len(connections) == 3:
+            all_connected.set()
+        try:
+            while await reader.readline():
+                while (await reader.readline()).strip():
+                    pass
+                await all_connected.wait()  # held, so each concurrent request needs its own connection
+                writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}")
+                await writer.drain()
+        finally:
+            connections.discard(writer)
+            writer.close()
+            if not connections:
+                all_closed.set()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    monkeypatch.setenv("CUTOVER_BASE_URL", f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}")
+    monkeypatch.setenv("CUTOVER_CORE_URL", "")
+    monkeypatch.setenv("CUTOVER_API_TOKEN", "token-1")
+    mgr = APIClientManager(max_clients=1)
+    dropped = await mgr.get_client()
+    await asyncio.gather(*(dropped.request("GET", "core/runbooks/1") for _ in range(3)))
+    assert len(connections) == 3
+
+    monkeypatch.setenv("CUTOVER_API_TOKEN", "token-2")
+    evicting = asyncio.create_task(mgr.get_client())
+    while dropped._client is not None:  # until the close of the dropped client has started
+        await asyncio.sleep(0)
+    evicting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await evicting
+
+    try:
+        await asyncio.wait_for(all_closed.wait(), timeout=2)
+    finally:
+        server.close()
+        await mgr.close_all()

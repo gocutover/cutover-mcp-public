@@ -1,5 +1,5 @@
 from cutover_mcp.app import mcp
-from cutover_mcp.clients.api import client_mgr
+from cutover_mcp.clients.api import api_path, client_mgr
 from cutover_mcp.models import (
     RunbookTypeListResponse,
     RunbookTypeResponse,
@@ -71,7 +71,7 @@ async def get_runbook_type_by_id(runbook_type_id: str) -> RunbookTypeResponse:
     ```
     """
     client = await client_mgr.get_client()
-    response = await client.request("GET", f"core/runbook_types/{runbook_type_id}")
+    response = await client.request("GET", api_path("core/runbook_types/{}", runbook_type_id))
     return RunbookTypeResponse(**response)
 
 

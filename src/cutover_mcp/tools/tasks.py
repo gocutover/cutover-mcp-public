@@ -1,7 +1,7 @@
 from typing import Any, Literal
 
 from cutover_mcp.app import mcp
-from cutover_mcp.clients.api import client_mgr
+from cutover_mcp.clients.api import api_path, client_mgr
 from cutover_mcp.models import (
     Assignee,
     CustomFieldValueInput,
@@ -127,7 +127,7 @@ async def add_task_to_runbook(
     if relationships:
         payload["data"]["relationships"] = relationships
 
-    response = await client.request("POST", f"core/runbooks/{runbook_id}/tasks", json_data=payload)
+    response = await client.request("POST", api_path("core/runbooks/{}/tasks", runbook_id), json_data=payload)
     return TaskResponse(**response)
 
 
@@ -248,7 +248,9 @@ async def update_runbook_task(
     if relationships:
         payload["data"]["relationships"] = relationships
 
-    response = await client.request("PATCH", f"core/runbooks/{runbook_id}/tasks/{task_id}", json_data=payload)
+    response = await client.request(
+        "PATCH", api_path("core/runbooks/{}/tasks/{}", runbook_id, task_id), json_data=payload
+    )
     return TaskResponse(**response)
 
 
@@ -262,7 +264,7 @@ async def start_task(runbook_id: str, task_id: str) -> TaskResponse:
     :return: A TaskResponse object representing the started task.
     """
     client = await client_mgr.get_client()
-    response = await client.request("PATCH", f"core/runbooks/{runbook_id}/tasks/{task_id}/start")
+    response = await client.request("PATCH", api_path("core/runbooks/{}/tasks/{}/start", runbook_id, task_id))
     return TaskResponse(**response)
 
 
@@ -276,7 +278,7 @@ async def complete_task(runbook_id: str, task_id: str) -> TaskResponse:
     :return: A TaskResponse object representing the completed task.
     """
     client = await client_mgr.get_client()
-    response = await client.request("PATCH", f"core/runbooks/{runbook_id}/tasks/{task_id}/finish")
+    response = await client.request("PATCH", api_path("core/runbooks/{}/tasks/{}/finish", runbook_id, task_id))
     return TaskResponse(**response)
 
 
@@ -294,7 +296,9 @@ async def skip_task(runbook_id: str, task_id: str, comment: str) -> dict[str, An
     """
     client = await client_mgr.get_client()
     payload = {"meta": {"comment": comment}}
-    return await client.request("PATCH", f"core/runbooks/{runbook_id}/tasks/{task_id}/skip", json_data=payload)
+    return await client.request(
+        "PATCH", api_path("core/runbooks/{}/tasks/{}/skip", runbook_id, task_id), json_data=payload
+    )
 
 
 @mcp.tool(annotations=writes(destructive=True, idempotent=True))
@@ -307,4 +311,4 @@ async def delete_task(runbook_id: str, task_id: str) -> dict[str, Any]:
     :return: An empty dictionary on successful deletion.
     """
     client = await client_mgr.get_client()
-    return await client.request("DELETE", f"core/runbooks/{runbook_id}/tasks/{task_id}")
+    return await client.request("DELETE", api_path("core/runbooks/{}/tasks/{}", runbook_id, task_id))

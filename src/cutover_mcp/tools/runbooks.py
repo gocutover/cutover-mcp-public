@@ -1,8 +1,8 @@
 from typing import Any, Literal
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlunsplit
 
 from cutover_mcp.app import mcp
-from cutover_mcp.clients.api import client_mgr
+from cutover_mcp.clients.api import api_path, client_mgr
 from cutover_mcp.models import (
     CustomFieldValueInput,
     RunbookListResponse,
@@ -29,7 +29,7 @@ async def get_runbook_by_id(runbook_id: str) -> RunbookResponse:
     ```
     """
     client = await client_mgr.get_client()
-    response = await client.request("GET", f"core/runbooks/{runbook_id}")
+    response = await client.request("GET", api_path("core/runbooks/{}", runbook_id))
     return RunbookResponse(**response)
 
 
@@ -86,7 +86,9 @@ async def list_runbooks(
             "data": all_data,
             "included": last_response.get("included", []),
             "meta": last_response.get("meta", {"page": {"number": 1, "total": len(all_data)}}),
-            "links": last_response.get("links", {"self": f"core/runbooks?{urlencode(initial_params)}"}),
+            "links": last_response.get(
+                "links", {"self": urlunsplit(("", "", "core/runbooks", urlencode(initial_params), ""))}
+            ),
         }
     )
 
@@ -180,10 +182,10 @@ async def get_runbook_tasks(
 
     # Forecast mode returns all tasks in a single response — no pagination needed
     if forecast:
-        response = await client.request("GET", f"core/runbooks/{runbook_id}/tasks", params=params or None)
+        response = await client.request("GET", api_path("core/runbooks/{}/tasks", runbook_id), params=params or None)
         return TaskListResponse(**response)
 
-    path: str | None = f"core/runbooks/{runbook_id}/tasks"
+    path: str | None = api_path("core/runbooks/{}/tasks", runbook_id)
     all_data: list[dict[str, Any]] = []
     last_response: dict[str, Any] = {}
 
@@ -198,7 +200,7 @@ async def get_runbook_tasks(
         **{
             "data": all_data,
             "meta": last_response.get("meta", {"page": {"number": 1, "total": len(all_data)}}),
-            "links": last_response.get("links", {"self": f"core/runbooks/{runbook_id}/tasks"}),
+            "links": last_response.get("links", {"self": api_path("core/runbooks/{}/tasks", runbook_id)}),
         }
     )
 
@@ -300,7 +302,7 @@ async def update_runbook(
     if relationships:
         payload["data"]["relationships"] = relationships
 
-    response = await client.request("PATCH", f"core/runbooks/{runbook_id}", json_data=payload)
+    response = await client.request("PATCH", api_path("core/runbooks/{}", runbook_id), json_data=payload)
     return RunbookResponse(**response)
 
 
@@ -476,10 +478,10 @@ async def manage_runbook(
 
     # Define the endpoint based on the action
     endpoint_map = {
-        "start": f"core/runbooks/{runbook_id}/start",
-        "cancel": f"core/runbooks/{runbook_id}/cancel",
-        "pause": f"core/runbooks/{runbook_id}/pause",
-        "resume": f"core/runbooks/{runbook_id}/resume",
+        "start": api_path("core/runbooks/{}/start", runbook_id),
+        "cancel": api_path("core/runbooks/{}/cancel", runbook_id),
+        "pause": api_path("core/runbooks/{}/pause", runbook_id),
+        "resume": api_path("core/runbooks/{}/resume", runbook_id),
     }
 
     if action not in endpoint_map:
@@ -528,7 +530,7 @@ async def get_runbook_template_copies(
     all_data: list[dict[str, Any]] = []
 
     # Build initial path with source_runbook_id filter
-    path: str | None = f"core/runbooks?source_runbook_id={runbook_id}"
+    path: str | None = api_path("core/runbooks?source_runbook_id={}", runbook_id)
 
     # Handle pagination - fetch all pages
     while path:
@@ -540,6 +542,6 @@ async def get_runbook_template_copies(
     final_response = {
         "data": all_data,
         "meta": {"page": {"number": 1, "total": len(all_data)}},
-        "links": {"self": f"core/runbooks?source_runbook_id={runbook_id}"},
+        "links": {"self": api_path("core/runbooks?source_runbook_id={}", runbook_id)},
     }
     return RunbookListResponse(**final_response)

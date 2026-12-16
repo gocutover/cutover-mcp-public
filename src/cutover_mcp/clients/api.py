@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import re
+from collections import OrderedDict
 from typing import Any
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
@@ -20,6 +21,13 @@ DEFAULT_BASE_URL = "https://api.cutover.net"
 _SHARED_PRODUCTION_DOMAINS = {"cutover.com", "cutover.net"}
 _ENVIRONMENT_DOMAIN = "cutover.cloud"
 _SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]*://", re.IGNORECASE)
+
+# An ID is placed in an API path, so any other character could name a different path.
+_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_PATH_RE = re.compile(r"[A-Za-z0-9_\-./]*")
+
+# Clients kept per (API host, token, instance); the least recently used is dropped beyond this.
+MAX_POOLED_CLIENTS = 256
 
 # How each setting is supplied: an env var over stdio, a header on the hosted server.
 _CORE_URL_SETTING = "CUTOVER_CORE_URL (or the Core-Url header on the hosted server)"
@@ -45,6 +53,33 @@ _DEFAULTED_HOST_UNREACHABLE_HINT = (
     "The API host {base_url} was derived from the instance URL {core_url} and could not serve the request; "
     "if your instance has its own API host (single-tenant), set " + _BASE_URL_SETTING + " to it."
 )
+
+
+# Session closes in progress, held so a close whose caller was cancelled is not garbage-collected.
+_closing_sessions: set[asyncio.Future] = set()
+
+
+class InvalidIDError(ValueError):
+    """An ID argument is not a plain identifier, so it could change the API path it is placed in."""
+
+
+def api_path(template: str, *ids: str | int) -> str:
+    """Fill each ``{}`` in ``template`` with an ID, refusing any that is not a plain identifier.
+
+    Every path built from a tool argument goes through here, so an ID such as
+    ``../workspaces``, ``1/tasks`` or ``1%2Ftasks`` cannot reach another endpoint.
+    """
+    if template.count("{}") != len(ids):
+        raise ValueError(f"{template!r} takes {template.count('{}')} IDs, got {len(ids)}")
+    checked = []
+    for value in ids:
+        text = str(value) if isinstance(value, int) and not isinstance(value, bool) else value
+        if not isinstance(text, str) or not _ID_RE.fullmatch(text):
+            raise InvalidIDError(
+                f"Invalid ID {str(value)[:64]!r}: an ID is 1 to 128 characters, only letters, digits, '-' and '_'."
+            )
+        checked.append(text)
+    return template.format(*checked)
 
 
 def default_base_url(core_url: str | None) -> str | None:
@@ -108,7 +143,7 @@ class CutoverCredentials(BaseModel):
 
 class CutoverAPIError(Exception):
     """Raised for Cutover API failures surfaced to the caller as a structured,
-    user-facing error: 4xx straight away, 5xx once retries are exhausted.
+    user-facing error.
 
     ``messages`` carries the parsed error strings from a JSON body so callers
     (e.g. AI tools) can show them instead of the generic ``Client error 'XXX ...'
@@ -140,7 +175,7 @@ def _quotable(raw_body: str) -> bool:
 
 
 class CutoverConnectionError(Exception):
-    """Raised when the API host could not be reached after retries.
+    """Raised when the API host could not be reached.
 
     Replaces the bare ``httpx.RequestError`` so the message, which is all an MCP client
     sees, can carry the derived-host hint.
@@ -210,6 +245,8 @@ class APIClient:
         # errors that smell like a wrong API host can say how to override it.
         self.base_url_defaulted = base_url_defaulted
         self._client: httpx.AsyncClient | None = None
+        self._in_flight = 0
+        self._retired = False
 
     async def _get_client(self) -> httpx.AsyncClient:
         """Lazily create and cache the underlying httpx.AsyncClient."""
@@ -231,9 +268,21 @@ class APIClient:
 
     async def aclose(self) -> None:
         """Close the client session if it exists."""
-        if self._client:
-            await self._client.aclose()
-            self._client = None
+        # Detached first, so a request made while this closes gets a fresh session.
+        client, self._client = self._client, None
+        if client:
+            # Shielded: nothing else can reach the session now, so a cancelled caller must not
+            # stop the close part-way. The task is kept referenced until it is done.
+            closing = asyncio.ensure_future(client.aclose())
+            _closing_sessions.add(closing)
+            closing.add_done_callback(_closing_sessions.discard)
+            await asyncio.shield(closing)
+
+    async def retire(self) -> None:
+        """Close the client once no request is using it; called when the pool drops it."""
+        self._retired = True
+        if self._in_flight == 0:
+            await self.aclose()
 
     async def request(
         self,
@@ -243,6 +292,21 @@ class APIClient:
         params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Make an HTTP request with opinionated error handling."""
+        self._in_flight += 1
+        try:
+            return await self._send(method, endpoint, json_data, params)
+        finally:
+            self._in_flight -= 1
+            if self._retired and self._in_flight == 0:
+                await self.aclose()
+
+    async def _send(
+        self,
+        method: str,
+        endpoint: str,
+        json_data: dict[str, Any] | None,
+        params: dict[str, Any] | None,
+    ) -> dict[str, Any]:
         url = self._url_for(endpoint)
         if host_policy.enforced():
             _logged_check(
@@ -253,39 +317,25 @@ class APIClient:
             )
         client = await self._get_client()
 
-        for attempt in range(3):  # Retry logic
-            try:
-                response = await client.request(
-                    method=method.upper(),
-                    url=url,
-                    json=json_data,
-                    params=params,
-                )
-                response.raise_for_status()
-                # A 204, or a 202 that only queues work, has no body.
-                return response.json() if response.content else {}
-            except (httpx.RequestError, httpx.HTTPStatusError) as e:
-                if attempt == 2 or (
-                    isinstance(e, httpx.HTTPStatusError)
-                    and e.response.status_code < 500
-                    and e.response.status_code != 429
-                ):
-                    if isinstance(e, httpx.HTTPStatusError):
-                        status = e.response.status_code
-                        logger.warning("API error %s for %s", status, url)
-                        raise CutoverAPIError(
-                            status_code=status,
-                            url=url,
-                            messages=_parse_error_messages(e.response),
-                            raw_body=e.response.text,
-                            hint=self._defaulted_host_hint(status),
-                        ) from e
-                    logger.error("API request failed for %s: %s", url, e)
-                    raise CutoverConnectionError(url, e, hint=self._defaulted_host_hint(None)) from e
-                delay = 2**attempt
-                logger.warning("API error for %s: %s. Retrying in %ss", url, e, delay)
-                await asyncio.sleep(delay)
-        raise ConnectionError("API request failed after multiple retries.")  # Should not be reached
+        # Sent once: a retry can repeat a write, and a failing tenant or a 429 fails again anyway.
+        try:
+            response = await client.request(method=method.upper(), url=url, json=json_data, params=params)
+            response.raise_for_status()
+        except httpx.HTTPStatusError as e:
+            status = e.response.status_code
+            logger.warning("API error %s for %s", status, url)
+            raise CutoverAPIError(
+                status_code=status,
+                url=url,
+                messages=_parse_error_messages(e.response),
+                raw_body=e.response.text,
+                hint=self._defaulted_host_hint(status),
+            ) from e
+        except httpx.RequestError as e:
+            logger.error("API request failed for %s: %s", url, e)
+            raise CutoverConnectionError(url, e, hint=self._defaulted_host_hint(None)) from e
+        # A 204, or a 202 that only queues work, has no body.
+        return response.json() if response.content else {}
 
     def _url_for(self, endpoint: str) -> str:
         """The URL for ``endpoint`` on this client's API host.
@@ -294,8 +344,10 @@ class APIClient:
         path and query, so the token is only ever sent to ``base_url``'s host.
         """
         if not endpoint.startswith(("http://", "https://")):
+            _check_path(endpoint.partition("?")[0])
             return f"{self.base_url}/{endpoint.lstrip('/')}"
         link = urlsplit(endpoint)
+        _check_path(link.path)
         base = urlsplit(self.base_url)
         return urlunsplit((base.scheme, base.netloc, link.path, link.query, ""))
 
@@ -315,6 +367,18 @@ class APIClient:
         else:
             return None
         return template.format(base_url=self.base_url, core_url=self.core_url)
+
+
+def _check_path(path: str) -> None:
+    """Refuse a path that could resolve to another one: only ``api_path``'s ID characters,
+    ``.`` and ``/`` are allowed, and no dot segments.
+
+    A backstop behind ``api_path`` for a path that was not built with it.
+    """
+    if not _PATH_RE.fullmatch(path) or any(segment in (".", "..") for segment in path.split("/")):
+        raise InvalidIDError(
+            "The API path is not allowed: it contains dot segments or characters other than letters, digits, '-', '_', '.' and '/'."
+        )
 
 
 def _credentials_from_http_headers() -> tuple[str | None, str | None, str | None]:
@@ -446,8 +510,9 @@ class APIClientManager:
     an instance URL and a token.
     """
 
-    def __init__(self):
-        self._clients: dict[str, APIClient] = {}
+    def __init__(self, max_clients: int = MAX_POOLED_CLIENTS):
+        self._clients: OrderedDict[str, APIClient] = OrderedDict()
+        self._max_clients = max_clients
 
     async def get_client(self) -> APIClient:
         """Gets a client, preferring per-request HTTP credentials over env vars."""
@@ -494,11 +559,18 @@ class APIClientManager:
         # base_url_defaulted is part of the key: the same host reached explicitly and by
         # default must not share a client, or the override hint would be wrong for one.
         key = f"{base_url}|{api_key}|{core_url}|{base_url_defaulted}"
-        if key not in self._clients:
-            if base_url_defaulted:
-                logger.info("No API host configured; derived %s from the instance URL %s", base_url, core_url)
-            self._clients[key] = APIClient(base_url, api_key, core_url=core_url, base_url_defaulted=base_url_defaulted)
-        return self._clients[key]
+        client = self._clients.get(key)
+        if client is not None:
+            self._clients.move_to_end(key)
+            return client
+        if base_url_defaulted:
+            logger.info("No API host configured; derived %s from the instance URL %s", base_url, core_url)
+        client = APIClient(base_url, api_key, core_url=core_url, base_url_defaulted=base_url_defaulted)
+        self._clients[key] = client
+        while len(self._clients) > self._max_clients:
+            _, evicted = self._clients.popitem(last=False)
+            await evicted.retire()
+        return client
 
     async def close_all(self) -> None:
         """Closes all managed client sessions."""

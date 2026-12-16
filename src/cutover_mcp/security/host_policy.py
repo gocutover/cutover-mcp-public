@@ -26,7 +26,7 @@ from urllib.parse import urlsplit
 import httpx
 
 TRUSTED_API_HOSTS_ENV = "TRUSTED_API_HOSTS"
-DEFAULT_TRUSTED_API_HOSTS = "api.cutover.net,api.*.cutover.com,api.*.cutover.cloud,api.*.cutover.dev"
+DEFAULT_TRUSTED_API_HOSTS = "api.cutover.net,api.*.cutover.com"
 
 # Anything a lenient parser might normalise differently from a strict one.
 _FORBIDDEN_CHARS_RE = re.compile(r"[\x00-\x20\x7f\\]")
