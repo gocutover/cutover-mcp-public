@@ -2,6 +2,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from fastmcp.exceptions import ToolError
 from pydantic import ValidationError
 
 from cutover_mcp.tools import runbooks
@@ -68,6 +69,42 @@ async def test_list_runbooks(mock_client_manager):
     # Verify the result
     assert len(result.data) == 2
     assert result.data[0].attributes.name == "Runbook 1"
+
+
+@pytest.mark.asyncio
+async def test_list_runbooks_preserves_rejected_templates_on_later_pages(mock_client_manager):
+    mock_client_manager.request.side_effect = [
+        {
+            "data": [{"id": "rb1", "type": "runbook", "attributes": {"name": "Runbook"}}],
+            "links": {"next": "core/runbooks?cursor=abc"},
+        },
+        {
+            "data": [
+                {
+                    "id": "rb2",
+                    "type": "runbook",
+                    "attributes": {"name": "Template", "is_template": True, "template_status": "rejected"},
+                }
+            ],
+        },
+    ]
+
+    result = await runbooks.list_runbooks("ws123")
+
+    assert [item.id for item in result.data] == ["rb1", "rb2"]
+    assert result.data[0].attributes.template_status is None
+    assert result.data[1].attributes.template_status == "rejected"
+
+
+@pytest.mark.asyncio
+async def test_list_runbooks_reports_invalid_response_without_echoing_data(mock_client_manager):
+    mock_client_manager.request.return_value = {
+        "data": [{"id": "rb1", "type": "runbook", "attributes": {"name": "Test", "template_status": "unexpected"}}]
+    }
+
+    with pytest.raises(ToolError, match="Cutover API response") as exc:
+        await runbooks.list_runbooks("ws123")
+    assert "unexpected" not in str(exc.value)
 
 
 @pytest.mark.asyncio

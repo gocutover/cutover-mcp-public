@@ -70,6 +70,9 @@ An ID that forms part of the API path (e.g. `runbook_id` in `get_runbook_by_id`,
 
 <summary>list_runbooks - List all runbooks in a specific workspace</summary>
 
+Templates can have a `template_status` of `draft`, `pending`, `approved`, or `rejected`.
+If the combined list fails validation, the tool reports a Cutover API response error.
+
 - `workspace_id`: The unique identifier for the workspace (string, required)
 - `is_template`: Filter by template status — false excludes templates, true shows only templates (boolean, optional)
 - `archived`: Filter by archived status — false excludes archived runbooks, true shows only archived (boolean, optional)
