@@ -1,6 +1,9 @@
 from typing import Any, Literal
 from urllib.parse import urlencode, urlunsplit
 
+from fastmcp.exceptions import ToolError
+from pydantic import ValidationError
+
 from cutover_mcp.app import mcp
 from cutover_mcp.clients.api import api_path, client_mgr
 from cutover_mcp.models import (
@@ -81,16 +84,20 @@ async def list_runbooks(
         last_response = response
         path = response.get("links", {}).get("next")
 
-    return RunbookListResponse(
-        **{
-            "data": all_data,
-            "included": last_response.get("included", []),
-            "meta": last_response.get("meta", {"page": {"number": 1, "total": len(all_data)}}),
-            "links": last_response.get(
-                "links", {"self": urlunsplit(("", "", "core/runbooks", urlencode(initial_params), ""))}
-            ),
-        }
-    )
+    try:
+        return RunbookListResponse(
+            **{
+                "data": all_data,
+                "included": last_response.get("included", []),
+                "meta": last_response.get("meta", {"page": {"number": 1, "total": len(all_data)}}),
+                "links": last_response.get(
+                    "links", {"self": urlunsplit(("", "", "core/runbooks", urlencode(initial_params), ""))}
+                ),
+            }
+        )
+    except ValidationError:
+        # A raw validation error can expose response data and be mistaken for invalid tool arguments.
+        raise ToolError("The Cutover API response did not match the expected runbook list format.") from None
 
 
 @mcp.tool(annotations=READ_ONLY)

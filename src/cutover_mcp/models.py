@@ -369,7 +369,7 @@ class RunbookAttributes(BaseModel):
     stage: Literal["planning", "active", "paused", "canceled", "complete"] | None = None
     status: Literal["off", "red", "amber", "green"] | None = None
     template_type: Literal["off", "default", "snippet"] | None = Field(None, alias="template_type")
-    template_status: Literal["draft", "pending", "approved"] | None = Field(None, alias="template_status")
+    template_status: Literal["draft", "pending", "approved", "rejected"] | None = Field(None, alias="template_status")
     rto: int | None = None  # Recovery Time Objective in seconds
     timezone: str | None = None  # IANA timezone name
     auto_start: bool | None = Field(None, alias="auto_start")
